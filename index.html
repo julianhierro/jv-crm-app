@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>CRM</title>
+<style>
+:root{--bg:#0f1110;--panel:#171a18;--line:#262a27;--txt:#e8ebe9;--mut:#8a918c;--acc:#3fb950;--red:#f85149;--amb:#d29922}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:#222723;border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#04130a;font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+input,select,textarea{background:#0c0e0d;border:1px solid var(--line);border-radius:6px;padding:7px 9px;width:100%}
+textarea{min-height:90px;resize:vertical}
+header{display:flex;gap:12px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+header b{font-size:15px}header nav{display:flex;gap:4px;flex:1}
+header nav button{background:none;border:0;color:var(--mut)}header nav button.on{color:var(--txt);background:#222723}
+header select{width:auto}
+main{padding:16px;max-width:1200px;margin:0 auto}
+.split{display:grid;grid-template-columns:320px 1fr;gap:16px;min-height:calc(100vh - 90px)}
+.list{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:calc(100vh - 100px);background:var(--panel)}
+.row{padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}.row:hover,.row.on{background:#1f2420}
+.row .t{display:flex;justify-content:space-between;gap:8px}.row .s{color:var(--mut);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{display:inline-block;font-size:11px;padding:1px 6px;border-radius:9px;background:#26302a;color:var(--mut)}
+.badge.unread{background:var(--acc);color:#04130a;font-weight:700}
+.pane{border:1px solid var(--line);border-radius:8px;background:var(--panel);display:flex;flex-direction:column;min-height:400px}
+.pane .hd{padding:12px 14px;border-bottom:1px solid var(--line)}
+.msgs{flex:1;overflow:auto;padding:14px;display:flex;flex-direction:column;gap:8px;max-height:calc(100vh - 290px)}
+.m{max-width:75%;padding:8px 11px;border-radius:10px;white-space:pre-wrap;word-wrap:break-word}
+.m.in{background:#232825;align-self:flex-start}.m.out{background:#163a22;align-self:flex-end}
+.m small{display:block;color:var(--mut);font-size:11px;margin-top:3px}
+.m.fail{outline:1px solid var(--red)}
+.comp{border-top:1px solid var(--line);padding:10px;display:flex;flex-direction:column;gap:8px}
+.comp .r{display:flex;gap:8px}.comp .r select{width:140px}
+.tags{display:flex;flex-wrap:wrap;gap:5px;margin:6px 0}.tag{background:#26302a;border-radius:9px;padding:1px 8px;font-size:12px}
+.tag button{background:none;border:0;padding:0 0 0 4px;color:var(--mut)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.card{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:14px;margin-bottom:12px}
+.step{border:1px solid var(--line);border-radius:8px;padding:10px;margin:8px 0;background:#121513}
+.mut{color:var(--mut)}.ok{color:var(--acc)}.bad{color:var(--red)}.warn{color:var(--amb)}
+label{display:block;font-size:12px;color:var(--mut);margin:6px 0 3px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}
+#login{max-width:340px;margin:20vh auto}
+@media(max-width:800px){.split{grid-template-columns:1fr}.list{max-height:40vh}}
+</style>
+</head>
+<body>
+<div id="login" hidden>
+  <h2>CRM</h2>
+  <label>Passcode</label><input id="k" type="password" autocomplete="current-password">
+  <p><button class="pri" id="kgo">Enter</button> <span id="kerr" class="bad"></span></p>
+</div>
+<div id="app" hidden>
+<header>
+  <b>CRM</b>
+  <nav>
+    <button data-tab="inbox" class="on">Inbox</button>
+    <button data-tab="contacts">Contacts</button>
+    <button data-tab="sequences">Sequences</button>
+    <button data-tab="setup">Setup</button>
+  </nav>
+  <select id="brand"></select>
+  <button id="logout" title="Sign out">⎋</button>
+</header>
+<main id="main"></main>
+</div>
+<script>
+const API='https://jv-crm.julianhierro.workers.dev/api';
+let KEY=localStorage.getItem('jvcrm-key')||'', CFG=null, BRAND=localStorage.getItem('jvcrm-brand')||'', TAB='inbox', SEL=null, timer=null;
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const ago=t=>{const s=(Date.now()-new Date(t))/1000;return s<60?'now':s<3600?Math.floor(s/60)+'m':s<86400?Math.floor(s/3600)+'h':new Date(t).toLocaleDateString()};
+async function api(op,payload={}){
+  const r=await fetch(API,{method:'POST',headers:{'content-type':'application/json','x-cc-key':KEY},body:JSON.stringify({op,payload})});
+  if(r.status===401){logout();throw new Error('unauthorized')}
+  const d=await r.json();if(!r.ok&&d.error)throw new Error(d.error);return d;
+}
+function logout(){localStorage.removeItem('jvcrm-key');KEY='';$('#app').hidden=true;$('#login').hidden=false}
+$('#logout').onclick=logout;
+$('#kgo').onclick=async()=>{KEY=$('#k').value.trim();try{await boot();localStorage.setItem('jvcrm-key',KEY)}catch(e){$('#kerr').textContent='Wrong passcode'}};
+$('#k').onkeydown=e=>{if(e.key==='Enter')$('#kgo').click()};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{TAB=b.dataset.tab;SEL=null;document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));render()});
+$('#brand').onchange=e=>{BRAND=e.target.value;localStorage.setItem('jvcrm-brand',BRAND);SEL=null;render()};
+
+async function boot(){
+  CFG=await api('config');
+  const bs=Object.keys(CFG.brands);if(!BRAND||!bs.includes(BRAND))BRAND=bs[0];
+  $('#brand').innerHTML=bs.map(b=>`<option value="${b}" ${b===BRAND?'selected':''}>${esc(CFG.brands[b].name)}</option>`).join('');
+  $('#login').hidden=true;$('#app').hidden=false;render();
+}
+function render(){clearInterval(timer);({inbox,contacts,sequences,setup})[TAB]()}
+
+// ---------- Inbox ----------
+async function inbox(){
+  $('#main').innerHTML=`<div class="split"><div class="list" id="ilist"><div class="row mut">Loading…</div></div><div class="pane" id="thread"><div class="hd mut">Pick a conversation</div></div></div>`;
+  const load=async()=>{
+    const rows=await api('inbox',{brand:BRAND});
+    $('#ilist').innerHTML=rows.length?rows.map(r=>`<div class="row ${SEL===r.contact_id?'on':''}" data-id="${r.contact_id}">
+      <div class="t"><b>${esc(r.name||r.phone||'Telegram contact')}</b><span>${r.unread?`<span class="badge unread">${r.unread}</span> `:''}<span class="mut">${ago(r.last_at)}</span></span></div>
+      <div class="s">${r.last_dir==='out'?'You: ':''}<span class="badge">${r.last_channel}</span> ${esc(r.last_body)}</div></div>`).join('')
+      :'<div class="row mut">No SMS or Telegram conversations yet.</div>';
+    document.querySelectorAll('#ilist .row[data-id]').forEach(el=>el.onclick=()=>{SEL=el.dataset.id;load();thread(SEL)});
+  };
+  await load();if(SEL)thread(SEL);
+  timer=setInterval(()=>{load();if(SEL)thread(SEL,true)},10000);
+}
+async function thread(id,quiet){
+  const t=await api('thread',{contact_id:id});
+  const pv=CFG.brands[t.brand].providers;
+  const chans=[t.tg_chat_id&&'telegram',t.phone&&'sms',t.email&&'email'].filter(Boolean);
+  const keep=quiet&&$('#cbody')?{b:$('#cbody').value,c:$('#cch')?.value,s:$('#csub')?.value}:null;
+  $('#thread').innerHTML=`<div class="hd"><b>${esc(((t.first_name||'')+' '+(t.last_name||'')).trim()||t.phone||'Contact')}</b>
+    <span class="mut"> ${esc(t.email||'')} ${esc(t.phone||'')} ${t.tg_username?'@'+esc(t.tg_username):''}</span>
+    <div class="tags">${(t.tags||[]).map(x=>`<span class="tag">${esc(x)}</span>`).join('')}</div></div>
+    <div class="msgs" id="msgs">${(t.messages||[]).map(m=>`<div class="m ${m.direction} ${m.status==='failed'?'fail':''}">${m.subject?`<b>${esc(m.subject)}</b>\n`:''}${esc(m.body)}<small>${m.channel} · ${new Date(m.at).toLocaleString()} · ${m.status}${m.error?' — '+esc(m.error):''}</small></div>`).join('')||'<span class="mut">No messages</span>'}</div>
+    <div class="comp">${chans.length?`<div class="r"><select id="cch">${chans.map(c=>`<option ${keep?.c===c?'selected':''}>${c}</option>`).join('')}</select>
+      <input id="csub" placeholder="Subject (email only)"></div>
+      <textarea id="cbody" placeholder="Write a reply…"></textarea>
+      <div class="r"><button class="pri" id="csend">Send</button><span id="cerr" class="bad"></span></div>`
+      :'<span class="mut">No phone, email or Telegram on this contact.</span>'}</div>`;
+  if(keep){$('#cbody').value=keep.b||'';$('#csub').value=keep.s||''}
+  const ms=$('#msgs');ms.scrollTop=ms.scrollHeight;
+  const sync=()=>{if($('#csub'))$('#csub').style.display=$('#cch').value==='email'?'':'none'};
+  if($('#cch')){$('#cch').onchange=sync;sync()}
+  if($('#csend'))$('#csend').onclick=async()=>{
+    const ch=$('#cch').value,body=$('#cbody').value.trim();if(!body)return;
+    if(!pv[ch]){$('#cerr').textContent=ch+' is not set up yet (see Setup)';return}
+    $('#csend').disabled=true;
+    try{await api('send',{contact_id:id,channel:ch,body,subject:$('#csub').value});$('#cbody').value='';thread(id)}
+    catch(e){$('#cerr').textContent=e.message}finally{$('#csend').disabled=false}
+  };
+}
+
+// ---------- Contacts ----------
+async function contacts(){
+  $('#main').innerHTML=`<div class="split"><div><div style="display:flex;gap:6px;margin-bottom:8px"><input id="q" placeholder="Search name, email, phone"><select id="tagf" style="width:140px"><option value="">All tags</option></select></div>
+    <div class="list" id="clist"></div></div><div class="pane" id="cdet"><div class="hd mut">Pick a contact</div></div></div>`;
+  const tags=await api('tags',{brand:BRAND});
+  $('#tagf').innerHTML+=tags.map(t=>`<option value="${esc(t.tag)}">${esc(t.tag)} (${t.n})</option>`).join('');
+  const load=async()=>{
+    const rows=await api('list_contacts',{brand:BRAND,q:$('#q').value||null,tag:$('#tagf').value||null,limit:200});
+    $('#clist').innerHTML=rows.map(c=>`<div class="row ${SEL===c.id?'on':''}" data-id="${c.id}"><div class="t"><b>${esc(((c.first_name||'')+' '+(c.last_name||'')).trim()||c.email||c.phone||'—')}</b><span class="mut">${ago(c.created_at)}</span></div>
+      <div class="s">${esc(c.email||'')} ${esc(c.phone||'')} ${c.tg_chat_id?'<span class="badge">tg</span>':''} ${c.email_status!=='subscribed'?`<span class="badge">${c.email_status}</span>`:''}</div></div>`).join('')||'<div class="row mut">No contacts</div>';
+    document.querySelectorAll('#clist .row[data-id]').forEach(el=>el.onclick=()=>{SEL=el.dataset.id;load();detail(SEL)});
+  };
+  let d;$('#q').oninput=()=>{clearTimeout(d);d=setTimeout(load,300)};$('#tagf').onchange=load;
+  await load();if(SEL)detail(SEL);
+}
+async function detail(id){
+  const c=await api('get_contact',{contact_id:id});
+  const seqs=await api('sequences',{brand:c.brand});
+  $('#cdet').innerHTML=`<div class="hd"><b>${esc(((c.first_name||'')+' '+(c.last_name||'')).trim()||'Contact')}</b> <span class="mut">${esc(c.source||'')}</span></div>
+  <div style="padding:14px">
+    <div class="grid2">
+      <div><label>First name</label><input id="fn" value="${esc(c.first_name||'')}"></div>
+      <div><label>Last name</label><input id="ln" value="${esc(c.last_name||'')}"></div>
+      <div><label>Email</label><input id="em" value="${esc(c.email||'')}"></div>
+      <div><label>Phone</label><input id="ph" value="${esc(c.phone||'')}"></div>
+      <div><label>Email status</label><select id="es">${['subscribed','unsubscribed','bounced','complained'].map(s=>`<option ${s===c.email_status?'selected':''}>${s}</option>`).join('')}</select></div>
+      <div><label>SMS status</label><select id="ss">${['subscribed','unsubscribed'].map(s=>`<option ${s===c.sms_status?'selected':''}>${s}</option>`).join('')}</select></div>
+    </div>
+    <p><button id="save">Save</button> <span id="smsg" class="mut"></span></p>
+    <label>Tags</label>
+    <div class="tags">${(c.tags||[]).map(t=>`<span class="tag">${esc(t)}<button data-rm="${esc(t)}">×</button></span>`).join('')}</div>
+    <div style="display:flex;gap:6px"><input id="nt" placeholder="Add tag (starts any sequence it triggers)"><button id="addt">Add</button></div>
+    <label>Telegram</label>
+    <div>${c.tg_chat_id?`<span class="ok">Linked</span> ${c.tg_username?'@'+esc(c.tg_username):''}`:`<span class="mut">Not linked.</span> <button id="tgl">Get personal Telegram link</button> <span id="tglo"></span>`}</div>
+    <label>Sequences</label>
+    <table>${(c.enrollments||[]).map(e=>`<tr><td>${esc(e.sequence_id)}</td><td>step ${e.step+1}</td><td>${e.status}</td><td class="mut">${e.status==='active'?'next '+new Date(e.next_at).toLocaleString():''}</td></tr>`).join('')||'<tr><td class="mut">None</td></tr>'}</table>
+    <div style="display:flex;gap:6px;margin-top:6px"><select id="seqp">${seqs.map(s=>`<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('')}</select><button id="enr">Add to sequence</button></div>
+  </div>`;
+  $('#save').onclick=async()=>{await api('update_contact',{contact_id:id,first_name:$('#fn').value,last_name:$('#ln').value,email:$('#em').value,phone:$('#ph').value,email_status:$('#es').value,sms_status:$('#ss').value});$('#smsg').textContent='Saved'};
+  $('#addt').onclick=async()=>{const t=$('#nt').value.trim();if(!t)return;await api('add_tags',{contact_id:id,tags:[t]});detail(id)};
+  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=async()=>{await api('remove_tags',{contact_id:id,tags:[b.dataset.rm]});detail(id)});
+  if($('#enr'))$('#enr').onclick=async()=>{if(!$('#seqp').value)return;await api('enroll',{contact_id:id,sequence_id:$('#seqp').value});detail(id)};
+  if($('#tgl'))$('#tgl').onclick=async()=>{const r=await api('telegram_link',{contact_id:id});$('#tglo').innerHTML=r.url?`<input readonly value="${esc(r.url)}" onclick="this.select()">`:'<span class="warn">Set tg_bot for this brand first (Setup)</span>'};
+}
+
+// ---------- Sequences ----------
+async function sequences(){
+  const seqs=await api('sequences',{brand:BRAND});
+  $('#main').innerHTML=`<div class="split"><div class="list" id="slist">${seqs.map(s=>`<div class="row ${SEL===s.id?'on':''}" data-id="${esc(s.id)}"><div class="t"><b>${esc(s.name)}</b><span class="${s.active?'ok':'mut'}">${s.active?'on':'off'}</span></div><div class="s">tag: ${esc(s.trigger_tag||'—')} · ${s.steps.length} steps · ${s.active_enrollments} active</div></div>`).join('')}
+    <div class="row"><button id="newseq">+ New sequence</button></div></div><div id="sed"></div></div>`;
+  document.querySelectorAll('#slist .row[data-id]').forEach(el=>el.onclick=()=>{SEL=el.dataset.id;sequences()});
+  $('#newseq').onclick=()=>{SEL='__new';sequences()};
+  if(SEL)editSeq(SEL==='__new'?{id:'',brand:BRAND,name:'',trigger_tag:'',active:false,steps:[]}:seqs.find(s=>s.id===SEL));
+}
+function editSeq(s){
+  if(!s)return;
+  const stepHtml=(st,i)=>`<div class="step" data-i="${i}"><div class="grid2">
+    <div><label>Step ${i+1} — channel</label><select class="sch">${['email','sms','telegram'].map(c=>`<option ${c===st.channel?'selected':''}>${c}</option>`).join('')}</select></div>
+    <div><label>Wait before sending (minutes after ${i?'previous step':'enrolment'})</label><input class="sdl" type="number" min="0" value="${st.delay_minutes||0}"></div></div>
+    <label>Subject (email)</label><input class="ssu" value="${esc(st.subject||'')}">
+    <label>Body — plain text or HTML. {{first_name}} merges. Empty = paused here until written.</label><textarea class="sbo" rows="8">${esc(st.body||'')}</textarea>
+    <button class="rm">Remove step</button></div>`;
+  $('#sed').innerHTML=`<div class="card"><div class="grid2">
+    <div><label>ID (letters, dashes)</label><input id="sid" value="${esc(s.id)}" ${s.id?'readonly':''}></div>
+    <div><label>Name</label><input id="snm" value="${esc(s.name)}"></div>
+    <div><label>Starts when this tag is added</label><input id="stg" value="${esc(s.trigger_tag||'')}"></div>
+    <div><label>Status</label><select id="sac"><option value="0">Off</option><option value="1" ${s.active?'selected':''}>On</option></select></div></div>
+    <div id="steps">${s.steps.map(stepHtml).join('')}</div>
+    <p><button id="adds">+ Add step</button> <button class="pri" id="sv">Save</button> <span id="svm" class="mut"></span></p></div>`;
+  const bindRm=()=>document.querySelectorAll('#steps .rm').forEach(b=>b.onclick=()=>{b.closest('.step').remove()});
+  bindRm();
+  $('#adds').onclick=()=>{const n=document.querySelectorAll('#steps .step').length;$('#steps').insertAdjacentHTML('beforeend',stepHtml({channel:'email',delay_minutes:n?1440:0},n));bindRm()};
+  $('#sv').onclick=async()=>{
+    const id=$('#sid').value.trim().toLowerCase().replace(/[^a-z0-9-]/g,'-');if(!id){$('#svm').textContent='ID required';return}
+    const steps=[...document.querySelectorAll('#steps .step')].map(el=>({channel:el.querySelector('.sch').value,delay_minutes:+el.querySelector('.sdl').value||0,subject:el.querySelector('.ssu').value,body:el.querySelector('.sbo').value}));
+    await api('sequence_save',{id,brand:BRAND,name:$('#snm').value||id,trigger_tag:$('#stg').value.trim()||null,active:$('#sac').value==='1',steps});
+    SEL=id;$('#svm').textContent='Saved';sequences();
+  };
+}
+
+// ---------- Setup ----------
+async function setup(){
+  const st=await api('stats',{brand:BRAND});
+  const b=CFG.brands[BRAND],p=b.providers;
+  const forms=Object.entries(CFG.forms).filter(([,f])=>f.brand===BRAND);
+  const yes=v=>v?'<span class="ok">Connected</span>':'<span class="warn">Not set up</span>';
+  $('#main').innerHTML=`<div class="card"><h3 style="margin-top:0">${esc(b.name)}</h3>
+    <table><tr><td>Email (Amazon SES)</td><td>${yes(p.email)}</td><td class="mut">${esc(b.from||'')}</td></tr>
+    <tr><td>SMS (Twilio)</td><td>${yes(p.sms)}</td><td class="mut">${esc(b.sms_from||'')}</td></tr>
+    <tr><td>Telegram bot</td><td>${yes(p.telegram)}</td><td class="mut">${b.tg_bot?'@'+esc(b.tg_bot):''}</td></tr></table></div>
+    <div class="card"><h3 style="margin-top:0">Numbers</h3><p>${st.contacts} contacts · ${st.subscribed} subscribed to email</p>
+    <p class="mut">Last 7 days: ${esc(JSON.stringify(st.messages_7d||{}))} · ${esc(JSON.stringify(st.events_7d||{}))}</p></div>
+    <div class="card"><h3 style="margin-top:0">Opt-in forms</h3>
+    <p class="mut">POST to <code>${esc(CFG.public_url)}/optin</code> with <code>form</code>, <code>email</code>, <code>first_name</code> (and optional <code>phone</code>).</p>
+    <table>${forms.map(([id,f])=>`<tr><td><code>${esc(id)}</code></td><td>${f.tags.map(t=>`<span class="tag">${esc(t)}</span>`).join(' ')}</td></tr>`).join('')}</table></div>`;
+}
+
+if(KEY)boot().catch(()=>logout());else{$('#login').hidden=false}
+</script>
+</body>
+</html>
