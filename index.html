@@ -59,6 +59,7 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;
     <button data-tab="inbox" class="on">Inbox</button>
     <button data-tab="contacts">Contacts</button>
     <button data-tab="sequences">Sequences</button>
+    <button data-tab="calendars">Calendars</button>
     <button data-tab="setup">Setup</button>
   </nav>
   <select id="brand"></select>
@@ -89,7 +90,7 @@ async function boot(){
   $('#brand').innerHTML=bs.map(b=>`<option value="${b}" ${b===BRAND?'selected':''}>${esc(CFG.brands[b].name)}</option>`).join('');
   $('#login').hidden=true;$('#app').hidden=false;render();
 }
-function render(){clearInterval(timer);({inbox,contacts,sequences,setup})[TAB]()}
+function render(){clearInterval(timer);({inbox,contacts,sequences,calendars,setup})[TAB]()}
 
 // ---------- Inbox ----------
 async function inbox(){
@@ -209,6 +210,115 @@ function editSeq(s){
     const steps=[...document.querySelectorAll('#steps .step')].map(el=>({channel:el.querySelector('.sch').value,delay_minutes:+el.querySelector('.sdl').value||0,subject:el.querySelector('.ssu').value,body:el.querySelector('.sbo').value}));
     await api('sequence_save',{id,brand:BRAND,name:$('#snm').value||id,trigger_tag:$('#stg').value.trim()||null,active:$('#sac').value==='1',steps});
     SEL=id;$('#svm').textContent='Saved';sequences();
+  };
+}
+
+
+// ---------- Calendars ----------
+let CVIEW='bookings';
+const DAYS=['mon','tue','wed','thu','fri','sat','sun'];
+const fdt=t=>new Date(t).toLocaleString([], {weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+async function calendars(){
+  const [cals,g]=await Promise.all([api('calendars',{brand:BRAND}),api('google_status')]);
+  if(!SEL&&cals.length)SEL=cals[0].id;
+  const gHtml=!g.configured?`<span class="warn">Google not set up</span> <span class="mut">— add GOOGLE_CLIENT_ID + secret (SETUP.md §4)</span>`
+    :g.connected?`<span class="ok">Google Calendar connected</span> <span class="mut">${esc(g.account||'')}</span> <button id="gdis">Disconnect</button>`
+    :`<span class="warn">Google Calendar not connected</span> ${g.error?`<span class="bad">${esc(g.error)}</span>`:''} <button class="pri" id="gcon">Connect Google Calendar</button>`;
+  $('#main').innerHTML=`<div class="card" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${gHtml}</div>
+   <div class="split"><div class="list">${cals.map(c=>`<div class="row ${SEL===c.id?'on':''}" data-id="${esc(c.id)}"><div class="t"><b>${esc(c.name)}</b><span class="${c.active?'ok':'mut'}">${c.active?'on':'off'}</span></div>
+     <div class="s">${c.duration_min} min · ${c.upcoming} upcoming</div></div>`).join('')||'<div class="row mut">No calendars for this brand</div>'}</div><div id="ced"></div></div>`;
+  document.querySelectorAll('.list .row[data-id]').forEach(el=>el.onclick=()=>{SEL=el.dataset.id;calendars()});
+  if($('#gcon'))$('#gcon').onclick=async()=>{const r=await api('google_auth_url');if(r.url)window.open(r.url,'_blank');else alert(r.error)};
+  if($('#gdis'))$('#gdis').onclick=async()=>{if(confirm('Disconnect Google Calendar? New bookings will stop going onto it.')){await api('google_disconnect');calendars()}};
+  const cal=cals.find(c=>c.id===SEL);if(!cal)return;
+  $('#ced').innerHTML=`<div class="card"><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+    ${['bookings','settings','emails'].map(v=>`<button data-v="${v}" class="${CVIEW===v?'pri':''}">${v[0].toUpperCase()+v.slice(1)}</button>`).join('')}
+    <span style="flex:1"></span>${cal.page_url?`<a href="${esc(cal.page_url)}" target="_blank" class="mut">Booking page ↗</a>`:''}</div></div><div id="cv"></div>`;
+  document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{CVIEW=b.dataset.v;calendars()});
+  ({bookings:calBookings,settings:calSettings,emails:calEmails})[CVIEW](cal,g);
+}
+async function calBookings(cal){
+  const up=await api('bookings',{calendar_id:cal.id,from:new Date(Date.now()-86400e3*2).toISOString(),limit:200});
+  const past=await api('bookings',{calendar_id:cal.id,to:new Date(Date.now()-86400e3*2).toISOString(),desc:true,limit:30});
+  const row=b=>{const c=b.contact||{},live=new Date(b.start_at)>Date.now();
+    return `<tr><td>${fdt(b.start_at)}</td><td><b>${esc(((c.first_name||'')+' '+(c.last_name||'')).trim())}</b><br><span class="mut">${esc(c.email||'')} ${esc(c.phone||'')}</span></td>
+    <td><span class="badge">${b.status}</span>${b.cancelled_by?` <span class="mut">by ${esc(b.cancelled_by)}</span>`:''}${b.meet_link?`<br><a href="${esc(b.meet_link)}" target="_blank">Meet</a>`:''}</td>
+    <td>${Object.entries(b.answers||{}).map(([k,v])=>`<div class="mut" title="${esc(k)}">${esc(v).slice(0,140)}</div>`).join('')}</td>
+    <td style="white-space:nowrap">${b.status==='confirmed'&&live?`<button data-cx="${b.id}">Cancel</button>`:''}
+      ${['confirmed','showed','noshow'].includes(b.status)&&!live?`<button data-st="showed" data-id="${b.id}" ${b.status==='showed'?'disabled':''}>Showed</button> <button data-st="noshow" data-id="${b.id}" ${b.status==='noshow'?'disabled':''}>No-show</button>`:''}</td></tr>`};
+  $('#cv').innerHTML=`<div class="card"><h3 style="margin-top:0">Upcoming</h3><table>${up.map(row).join('')||'<tr><td class="mut">No bookings</td></tr>'}</table></div>
+    <div class="card"><h3 style="margin-top:0">Past</h3><table>${past.map(row).join('')||'<tr><td class="mut">None</td></tr>'}</table>
+    <p class="mut">No-show adds the tag <code>${esc(cal.noshow_tag||'—')}</code>, showed adds <code>${esc(cal.showed_tag||'—')}</code>. Point a sequence at those tags for follow-ups.</p></div>`;
+  document.querySelectorAll('[data-cx]').forEach(b=>b.onclick=async()=>{const r=prompt('Cancel this call? Optional reason (the lead gets the cancellation email):','');if(r===null)return;await api('booking_cancel',{booking_id:+b.dataset.cx,reason:r||null});calendars()});
+  document.querySelectorAll('[data-st]').forEach(b=>b.onclick=async()=>{await api('booking_status',{booking_id:+b.dataset.id,status:b.dataset.st});calendars()});
+}
+async function calSettings(cal,g){
+  let gcals=[];if(g.connected){try{gcals=await api('google_calendars')}catch(e){}}
+  const hrs=d=>(cal.hours[d]||[]).map(w=>w.join('-')).join(', ');
+  const busy=cal.busy_calendars||[];
+  $('#cv').innerHTML=`<div class="card"><div class="grid2">
+    <div><label>Name (internal, Google event title)</label><input id="k_name" value="${esc(cal.name)}"></div>
+    <div><label>Title on booking page</label><input id="k_title" value="${esc(cal.title||'')}"></div></div>
+    <label>Description on booking page</label><textarea id="k_description" rows="7">${esc(cal.description||'')}</textarea>
+    <label>Message after booking (optional)</label><textarea id="k_confirmation" rows="2">${esc(cal.confirmation||'')}</textarea>
+    <div class="grid2" style="grid-template-columns:repeat(4,1fr)">
+      <div><label>Length (min)</label><input id="k_duration_min" type="number" value="${cal.duration_min}"></div>
+      <div><label>Slot every (min)</label><input id="k_interval_min" type="number" value="${cal.interval_min}"></div>
+      <div><label>Buffer before (min)</label><input id="k_buffer_before_min" type="number" value="${cal.buffer_before_min}"></div>
+      <div><label>Buffer after (min)</label><input id="k_buffer_after_min" type="number" value="${cal.buffer_after_min}"></div>
+      <div><label>Min notice (min)</label><input id="k_min_notice_min" type="number" value="${cal.min_notice_min}"></div>
+      <div><label>Days ahead bookable</label><input id="k_max_days" type="number" value="${cal.max_days}"></div>
+      <div><label>Max calls per day</label><input id="k_daily_cap" type="number" value="${cal.daily_cap??''}" placeholder="no cap"></div>
+      <div><label>Time zone (hours below)</label><input id="k_tz" value="${esc(cal.tz)}"></div></div>
+    <label>Weekly hours — e.g. 12:00-18:40, or two windows: 09:00-12:00, 14:00-17:00. Empty = closed.</label>
+    <div class="grid2" style="grid-template-columns:repeat(7,1fr)">${DAYS.map(d=>`<div><label>${d}</label><input data-h="${d}" value="${esc(hrs(d))}"></div>`).join('')}</div>
+    <div class="grid2">
+      <div><label>Tags added on booking (comma)</label><input id="k_tags" value="${esc((cal.tags||[]).join(', '))}"></div>
+      <div><label>No-show tag / Showed tag</label><div style="display:flex;gap:6px"><input id="k_noshow_tag" value="${esc(cal.noshow_tag||'')}"><input id="k_showed_tag" value="${esc(cal.showed_tag||'')}"></div></div>
+      <div><label>Write events to Google calendar</label>${gcals.length?`<select id="k_google_calendar_id">${gcals.filter(c=>['owner','writer'].includes(c.role)).map(c=>`<option value="${esc(c.primary?'primary':c.id)}" ${(cal.google_calendar_id===(c.primary?'primary':c.id))?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`:`<input id="k_google_calendar_id" value="${esc(cal.google_calendar_id)}">`}</div>
+      <div><label>Booking page URL</label><input id="k_page_url" value="${esc(cal.page_url||'')}"></div></div>
+    <label>Block times that are busy on these Google calendars</label>
+    <div>${gcals.length?gcals.map(c=>{const id=c.primary?'primary':c.id;return `<label style="display:inline-flex;gap:5px;margin-right:14px;color:var(--txt)"><input type="checkbox" class="bc" value="${esc(id)}" style="width:auto" ${busy.includes(id)?'checked':''}> ${esc(c.name)}</label>`}).join(''):`<input id="k_busy" value="${esc(busy.join(', '))}">`}</div>
+    <div class="grid2" style="grid-template-columns:repeat(3,1fr)">
+      <div><label>Google sends its own invite</label><select id="k_google_invites"><option value="1">Yes</option><option value="0" ${cal.google_invites?'':'selected'}>No</option></select></div>
+      <div><label>Add Google Meet link</label><select id="k_add_meet"><option value="1">Yes</option><option value="0" ${cal.add_meet?'':'selected'}>No</option></select></div>
+      <div><label>Calendar status</label><select id="k_active"><option value="1">On</option><option value="0" ${cal.active?'':'selected'}>Off</option></select></div></div>
+    <p><button class="pri" id="ksave">Save</button> <span id="kmsg" class="mut"></span></p></div>`;
+  $('#ksave').onclick=async()=>{
+    const v=id=>$('#k_'+id).value, hours={};
+    for(const el of document.querySelectorAll('[data-h]')){const w=el.value.split(',').map(x=>x.trim()).filter(Boolean).map(x=>x.split('-').map(t=>t.trim()));
+      if(w.some(p=>p.length!==2||!p.every(t=>/^\d{1,2}:\d{2}$/.test(t)))){$('#kmsg').textContent='Hours for '+el.dataset.h+' must look like 12:00-18:40';return}
+      if(w.length)hours[el.dataset.h]=w.map(p=>p.map(t=>t.padStart(5,'0')))}
+    const busy=document.querySelector('.bc')?[...document.querySelectorAll('.bc:checked')].map(x=>x.value):v('busy').split(',').map(x=>x.trim()).filter(Boolean);
+    const n=['duration_min','interval_min','buffer_before_min','buffer_after_min','min_notice_min','max_days'];
+    const p={id:cal.id,name:v('name'),title:v('title'),description:v('description'),confirmation:v('confirmation'),tz:v('tz'),hours,
+      tags:v('tags').split(',').map(x=>x.trim()).filter(Boolean),noshow_tag:v('noshow_tag'),showed_tag:v('showed_tag'),
+      google_calendar_id:v('google_calendar_id')||'primary',busy_calendars:busy,page_url:v('page_url'),daily_cap:v('daily_cap'),
+      google_invites:v('google_invites')==='1',add_meet:v('add_meet')==='1',active:v('active')==='1'};
+    n.forEach(k=>p[k]=+v(k));
+    await api('calendar_save',p);$('#kmsg').textContent='Saved';
+  };
+}
+function calEmails(cal){
+  const EV={booked:'Right after booking',reminder:'Minutes before the call',followup:'Minutes after the call ends',rescheduled:'When rescheduled',cancelled:'When cancelled'};
+  const nHtml=(n,i)=>`<div class="step"><div class="grid2" style="grid-template-columns:2fr 1fr 1fr">
+    <div><label>When</label><select class="nev">${Object.entries(EV).map(([k,l])=>`<option value="${k}" ${k===n.event?'selected':''}>${l}</option>`).join('')}</select></div>
+    <div><label>Minutes</label><input class="nof" type="number" min="0" value="${n.offset_min||0}"></div>
+    <div><label>Channel</label><select class="nch">${['email','sms','telegram'].map(c=>`<option ${c===n.channel?'selected':''}>${c}</option>`).join('')}</select></div></div>
+    <input type="hidden" class="nid" value="${esc(n.id||'')}">
+    <label>Subject (email)</label><input class="nsu" value="${esc(n.subject||'')}">
+    <label>Body — empty = not sent.</label><textarea class="nbo" rows="7">${esc(n.body||'')}</textarea><button class="rm">Remove</button></div>`;
+  $('#cv').innerHTML=`<div class="card"><p class="mut" style="margin-top:0">Merge fields: <code>{{first_name}}</code> <code>{{call_date}}</code> <code>{{call_time}}</code> <code>{{call_datetime}}</code> <code>{{timezone}}</code> <code>{{meet_link}}</code> <code>{{reschedule_link}}</code> <code>{{cancel_link}}</code> <code>{{calendar}}</code>. Times show in the lead's own time zone.
+    These go out even if the lead unsubscribed from marketing email (never to bounced addresses).</p>
+    <div id="nl">${(cal.notifications||[]).map(nHtml).join('')}</div>
+    <p><button id="nadd">+ Add message</button> <button class="pri" id="nsave">Save</button> <span id="nmsg" class="mut"></span></p></div>`;
+  const bindRm=()=>document.querySelectorAll('#nl .rm').forEach(b=>b.onclick=()=>b.closest('.step').remove());bindRm();
+  $('#nadd').onclick=()=>{$('#nl').insertAdjacentHTML('beforeend',nHtml({event:'reminder',offset_min:60,channel:'email'}));bindRm()};
+  $('#nsave').onclick=async()=>{
+    const used=new Set();
+    const notifications=[...document.querySelectorAll('#nl .step')].map(el=>{let id=el.querySelector('.nid').value||('n'+Math.random().toString(36).slice(2,8));if(used.has(id))id+='x';used.add(id);
+      return {id,event:el.querySelector('.nev').value,offset_min:+el.querySelector('.nof').value||0,channel:el.querySelector('.nch').value,subject:el.querySelector('.nsu').value,body:el.querySelector('.nbo').value}});
+    await api('calendar_save',{id:cal.id,notifications});$('#nmsg').textContent='Saved. Text changes apply to every message not yet sent. New messages or timing changes apply to bookings made from now on.';
   };
 }
 
